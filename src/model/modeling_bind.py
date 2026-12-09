@@ -1,3 +1,4 @@
+import os
 import time
 import torch
 import torch.nn as nn
@@ -82,7 +83,8 @@ class BIND(nn.Module):
             )
             base_model = get_peft_model(base_model, lora_config)
         else:
-            base_model = AutoModelForCausalLM.from_pretrained(base_model_name, config=self.base_model_config)
+            _blr = int(os.environ.get("BIND_LORA", "0"))  # 12-09 8B baseline: bf16 base + LoRA r (same recipe as our canvas/dn.py _add_lora)
+            base_model = AutoModelForCausalLM.from_pretrained(base_model_name, config=self.base_model_config, **({"torch_dtype": torch.bfloat16} if _blr else {}))
             base_model.train()
             if use_bntd:
                 base_model.model.sliding_window = sliding_window
@@ -97,6 +99,21 @@ class BIND(nn.Module):
             if neftune_alpha:
                 base_model = apply_neftune(base_model, neftune_alpha)   
                 print('neftune applied') 
+            if _blr:
+                from peft import inject_adapter_in_model
+                for p_ in base_model.parameters():
+                    p_.requires_grad_(False)
+                inject_adapter_in_model(LoraConfig(r=_blr, lora_alpha=2 * _blr, lora_dropout=0.0,
+                    target_modules=r"model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))"), base_model)
+                for n_, p_ in base_model.named_parameters():
+                    if "lora_" in n_:
+                        p_.data = p_.data.float(); p_.requires_grad_(True)
+                E = base_model.get_input_embeddings(); E.weight.data = E.weight.data.float(); E.weight.requires_grad_(True)
+                if base_model.config.tie_word_embeddings:
+                    base_model.lm_head.weight = E.weight
+                else:
+                    H = base_model.lm_head; H.weight.data = H.weight.data.float(); H.weight.requires_grad_(True)
+                print('BIND_LORA', _blr, 'trainable', sum(p_.numel() for p_ in base_model.parameters() if p_.requires_grad))
 
         self.model = base_model
 

@@ -79,7 +79,7 @@ def main(args):
         )
 
     checkpoint_callback = ModelCheckpoint(
-        dirpath='checkpoints/bind',
+        dirpath=os.environ.get('BIND_CKPT_DIR', 'checkpoints/bind'),
         filename=f"{args.dataset_name.split('/')[-1]}-{args.base_model_name.split('/')[-1]}-seed={args.seed}-{args.prefix}" + "-{epoch:02d}-{valid_score:.4f}",
         monitor='valid_score',
         mode='max',
