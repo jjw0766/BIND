@@ -56,7 +56,7 @@ def main(args):
     )
 
     # Trainer for inference
-    trainer = L.Trainer()
+    trainer = L.Trainer(precision='bf16' if os.environ.get('BIND_LORA') else '32-true')  # 12-09: LoRA ckpts trained under bf16 autocast
     preds = trainer.predict(lit_bind, test_dl)
 
     # Collect predictions
