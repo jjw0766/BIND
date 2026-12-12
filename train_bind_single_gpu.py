@@ -92,7 +92,8 @@ def main(args):
         precision='bf16',
         max_epochs=args.epochs,
         accumulate_grad_batches=args.n_batch,
-        val_check_interval=0.5
+        val_check_interval=0.5,
+        gradient_clip_val=float(os.environ["BIND_CLIP"]) if os.environ.get("BIND_CLIP") else None
     )
 
     trainer.fit(lit_bind, train_dl, dev_dl)

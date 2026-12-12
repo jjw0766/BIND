@@ -103,7 +103,7 @@ class BIND(nn.Module):
                 from peft import inject_adapter_in_model
                 for p_ in base_model.parameters():
                     p_.requires_grad_(False)
-                inject_adapter_in_model(LoraConfig(r=_blr, lora_alpha=2 * _blr, lora_dropout=0.0,
+                inject_adapter_in_model(LoraConfig(r=_blr, lora_alpha=2 * _blr, lora_dropout=float(os.environ.get("BIND_LORA_DROP", "0")),
                     target_modules=r"model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))"), base_model)
                 for n_, p_ in base_model.named_parameters():
                     if "lora_" in n_:
@@ -113,6 +113,10 @@ class BIND(nn.Module):
                     base_model.lm_head.weight = E.weight
                 else:
                     H = base_model.lm_head; H.weight.data = H.weight.data.float(); H.weight.requires_grad_(True)
+                if os.environ.get("BIND_HEAD_ROWS") == "1":  # 12-12 (bindplus BUGS.md #7): only the pad / special-token rows learn; ordinary words stay pretrained (as AR)
+                    for W_ in {id(x): x for x in (E.weight, base_model.lm_head.weight)}.values():
+                        k_ = torch.zeros(W_.shape[0], 1, dtype=torch.bool); k_[140783] = True; k_[151643:] = True
+                        W_.register_hook(lambda g, k=k_: g * k.to(g.device))
                 print('BIND_LORA', _blr, 'trainable', sum(p_.numel() for p_ in base_model.parameters() if p_.requires_grad))
 
         self.model = base_model
@@ -456,10 +460,16 @@ class LitBIND(L.LightningModule):
 
     
     def configure_optimizers(self):
-        optimizer = torch.optim.AdamW(
-            self.parameters(),
-            lr=self.lr,           # 또는 2e-4
-        )
+        if os.environ.get("BIND_HEAD_ROWS") == "1":  # no weight decay on the embedding / output rows (it would move the frozen words)
+            hp_ = {id(p): p for n, p in self.named_parameters() if n.endswith("embed_tokens.weight") or n.endswith("lm_head.weight")}
+            assert hp_, "no embedding / output layer parameters found"
+            optimizer = torch.optim.AdamW([{"params": [p for p in self.parameters() if id(p) not in hp_]},
+                                           {"params": list(hp_.values()), "weight_decay": 0.0}], lr=self.lr)
+        else:
+            optimizer = torch.optim.AdamW(
+                self.parameters(),
+                lr=self.lr,           # 또는 2e-4
+            )
         # return optimizer
 
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
