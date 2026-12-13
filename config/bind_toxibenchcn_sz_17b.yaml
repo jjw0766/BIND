@@ -1,6 +1,6 @@
 # S0: BIND baseline reproduction (README example config for ToxiBenchCN). GPUs 0,1 are off-limits.
 seed: 42
-cuda_visible_devices: "2"
+cuda_visible_devices: "7"
 
 dataset_name: jwengr/ToxiBenchCN
 from_disk: false
