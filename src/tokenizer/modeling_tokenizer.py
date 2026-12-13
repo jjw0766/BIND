@@ -138,6 +138,31 @@ class BINDTokenizer:
             torch.LongTensor(token_type_ids)
         )
     
+    # 12-13 identity layout: one slot per input grapheme, slot target = '' / one char / several chars (<= n_tokens_per_char tokens)
+    def encode_slots(self, slots):
+        ids = []
+        for sl in slots:
+            e = self.base_tokenizer.encode(sl, add_special_tokens=False) if sl else []
+            ids.extend((e + (self.n_tokens_per_char - len(e)) * [self.pad_token_id])[:self.n_tokens_per_char])
+        return [self.base_tokenizer.bos_token_id] + ids + [self.base_tokenizer.eos_token_id], [0] + [1] * (len(slots) * self.n_tokens_per_char) + [0]
+
+    def batch_encode_slots(self, slots_b):
+        enc = [self.encode_slots(s) for s in slots_b]
+        m = max(len(e[0]) for e in enc)
+        ids = [e[0] + (m - len(e[0])) * [self.base_tokenizer.eos_token_id] for e in enc]
+        tt = [e[1] + (m - len(e[1])) * [0] for e in enc]
+        return torch.LongTensor(ids), torch.LongTensor(tt)
+
+    def decode_slots(self, pred_ids):
+        """pred_ids: n_slots * n_tokens_per_char ids (no bos/eos) -> list of slot strings (pad tokens dropped)."""
+        K = self.n_tokens_per_char
+        return [self.base_tokenizer.decode([t for t in pred_ids[i:i + K] if t != self.pad_token_id]) for i in range(0, len(pred_ids), K)]
+
+    def get_batch_detect_label_slots(self, slots_b, sentences_noisy):
+        lab = [[int(sl != c) for sl, c in zip(s, graphemes(n))] for s, n in zip(slots_b, sentences_noisy)]
+        m = max(map(len, lab))
+        return torch.LongTensor([x + (m - len(x)) * [-100] for x in lab])
+
     def get_detect_label(self, sentence, sentence_noisy):
         detect_label = []
         for char, char_noisy in zip(graphemes(sentence), graphemes(sentence_noisy)):

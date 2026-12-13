@@ -18,6 +18,7 @@ from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
 from src.tokenizer.modeling_tokenizer import BINDTokenizer, SentenceTokenizer
 from src.model.utils import apply_neftune
 from src.metrics.ChrF import chrf_corpus
+IDENTITY = os.environ.get("BIND_IDENTITY") == "1"  # 12-13 (user): identity-layout BIND (slot strings, length-changing rows trainable)
 
 
 class BIND(nn.Module):
@@ -131,11 +132,17 @@ class BIND(nn.Module):
         self.tokenizer = bind_tokenizer
 
 
-    def forward(self, sentence_noisy, sentence=None, pred=False):
+    def forward(self, sentence_noisy, sentence=None, pred=False, slots=None):
         output_ids = None
         input_ids, attention_mask, token_type_ids = self.tokenizer.batch_encode_char(sentence_noisy, self.tokenizer.input_chars_dict)
 
-        if sentence is not None:
+        if slots is not None:  # 12-13 identity layout: per-slot targets ('' / 1 / several chars) instead of the gold char at the same index
+            output_ids, output_token_type_ids = self.tokenizer.batch_encode_slots(slots)
+            assert output_ids.shape == input_ids.shape, (output_ids.shape, input_ids.shape)
+            correct_ids = output_ids.clone().to('cuda')
+            correct_ids[output_token_type_ids == 0] = -100
+            detect_labels = self.tokenizer.get_batch_detect_label_slots(slots, sentence_noisy).type_as(output_ids).to('cuda')
+        elif sentence is not None:
             output_ids, output_attention_mask, output_token_type_ids = self.tokenizer.batch_encode_char(sentence, self.tokenizer.target_chars_dict)
             
             correct_ids = output_ids.clone().to('cuda')
@@ -159,7 +166,7 @@ class BIND(nn.Module):
         detect_pred = detect_logits.argmax(-1).detach().cpu()
 
         loss = None
-        if sentence is not None:
+        if sentence is not None or slots is not None:
             correct_loss = nn.CrossEntropyLoss(reduction='mean')(
                 logits[:, :-1, :].reshape(-1, self.model.config.vocab_size),
                 correct_ids[:, 1:].reshape(-1),
@@ -182,6 +189,10 @@ class BIND(nn.Module):
                 token_type_ids_row = token_type_ids[idx].detach().cpu().tolist()[1:-1]
 
                 pred_ids.append(pred_ids_row)
+                if IDENTITY:  # 12-13: keep the input char where the detector says unchanged, else the slot's string ('' deletes)
+                    sl = self.tokenizer.decode_slots(pred_ids_row)
+                    sentence_denoised.append(''.join(c if int(d) == 0 else p_ for c, p_, d in zip(graphemes(sentence_noisy[idx]), sl, detect_pred[idx])))
+                    continue
                 sentence_denoised_row = self.tokenizer.decode_char(pred_ids_row, token_type_ids_row, input_ids_row, False)
                 sentence_denoised_row_filtered = []
                 for char_noisy, char_pred, detected_yn in zip(graphemes(sentence_noisy[idx]), graphemes(sentence_denoised_row), detect_pred[idx]):
@@ -401,7 +412,8 @@ class LitBIND(L.LightningModule):
         loss, logits, pred_ids, sentence_denoised = self.bind.forward(
             sentence_noisy=batch['sentence_noisy'],
             sentence=batch['sentence'],
-            pred=pred
+            pred=pred,
+            slots=batch.get('slots'),
         )
         return loss, logits, pred_ids, sentence_denoised
     

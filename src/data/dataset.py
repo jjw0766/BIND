@@ -38,6 +38,14 @@ class TrainValCollateFn:
     def __call__(self, examples):
         sentences_noisy = []
         sentences = []
+        if examples and 'slots' in examples[0]:  # 12-13 identity layout: slots cut with the same input-grapheme window
+            slots_b = []
+            for example in examples:
+                n, sl = self.sample_slots(example['sentence_noisy'], list(example['slots']))
+                sentences_noisy.append(n)
+                slots_b.append(sl)
+                sentences.append(''.join(sl))
+            return {'sentence_noisy': sentences_noisy, 'sentence': sentences, 'slots': slots_b}
         for example in examples:
             sentence_noisy, sentence = self.sample(example['sentence_noisy'], example['sentence'], mode=self.mode)
             sentences_noisy.append(sentence_noisy)
@@ -46,6 +54,17 @@ class TrainValCollateFn:
             'sentence_noisy': sentences_noisy,
             'sentence': sentences
         }
+
+    def sample_slots(self, sentence_noisy, slots):
+        g = list(graphemes(sentence_noisy))
+        assert len(g) == len(slots)
+        s0, s1 = 0, len(g)
+        if self.max_length and len(g) > self.max_length:
+            if self.mode == 'train':
+                starts = [i for i, c in enumerate(g) if c.isspace() and i <= len(g) - self.max_length]
+                s0 = random.choice(starts) if starts else random.randint(0, len(g) - self.max_length)
+            s1 = s0 + self.max_length
+        return ''.join(g[s0:s1]), slots[s0:s1]
 
 def get_train_dataloader(dataset_name, batch_size, max_length, categories=[], select=-1, from_disk=False):
     if from_disk:
@@ -69,6 +88,8 @@ def get_dev_dataloader(dataset_name, batch_size, max_length, categories=[], sele
         dev_ds = dev_ds.select(range(select))
     if categories:
         dev_ds = dev_ds.filter(lambda example: example['category'] in categories)
+    if 'slots' in dev_ds.column_names:  # 12-13 identity layout: validation only decodes the input and scores against the gold sentence
+        dev_ds = dev_ds.remove_columns('slots')
     return DataLoader(dev_ds, batch_size=batch_size)
 
 def get_test_dataloader(dataset_name, batch_size, categories=[], select=-1, from_disk=False):
@@ -81,4 +102,6 @@ def get_test_dataloader(dataset_name, batch_size, categories=[], select=-1, from
         test_ds = test_ds.select(range(select))
     if categories:
         test_ds = test_ds.filter(lambda example: example['category'] in categories)
+    if 'slots' in test_ds.column_names:
+        test_ds = test_ds.remove_columns('slots')
     return DataLoader(test_ds, batch_size=batch_size)
